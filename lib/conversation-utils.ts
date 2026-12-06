@@ -1,5 +1,6 @@
 import 'server-only';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { hasKalyoSupabaseConfig } from '@/lib/kalyo-supabase';
 
 export const AD_PREFILL_RE =
   /me\s+interesa\s+conocer\s+kalyo|quiero\s+conocer\s+kalyo|interesa\s+kalyo|info(?:rmaci[oó]n)?\s+sobre\s+kalyo/i;
@@ -11,7 +12,7 @@ export function isAdPrefillMessage(text: string): boolean {
 export function isKalyoBotId(botId: string): boolean {
   const kalyoBotId = process.env.KALYO_BOT_ID;
   if (kalyoBotId) return botId === kalyoBotId;
-  return Boolean(process.env.KALYO_SUPABASE_URL && process.env.KALYO_SUPABASE_SERVICE_KEY);
+  return hasKalyoSupabaseConfig();
 }
 
 export async function touchConversation(

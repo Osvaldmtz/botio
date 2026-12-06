@@ -65,8 +65,13 @@ async function main(): Promise<void> {
   if (!botioUrl || !botioKey) {
     throw new Error('Missing NEXT_PUBLIC_SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY');
   }
-  if (!process.env.KALYO_SUPABASE_URL || !process.env.KALYO_SUPABASE_SERVICE_KEY) {
-    throw new Error('Missing KALYO_SUPABASE_URL or KALYO_SUPABASE_SERVICE_KEY');
+  if (
+    !process.env.KALYO_SUPABASE_URL ||
+    !(process.env.KALYO_SUPABASE_SECRET_KEY || process.env.KALYO_SUPABASE_SERVICE_KEY)
+  ) {
+    throw new Error(
+      'Missing KALYO_SUPABASE_URL or KALYO_SUPABASE_SECRET_KEY (fallback: KALYO_SUPABASE_SERVICE_KEY)',
+    );
   }
 
   const botio = createClient(botioUrl, botioKey, {

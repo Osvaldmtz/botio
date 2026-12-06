@@ -27,9 +27,11 @@ function loadEnvLocal(): void {
 loadEnvLocal();
 
 const url = process.env.KALYO_SUPABASE_URL;
-const key = process.env.KALYO_SUPABASE_SERVICE_KEY;
+const key = process.env.KALYO_SUPABASE_SECRET_KEY || process.env.KALYO_SUPABASE_SERVICE_KEY;
 if (!url || !key) {
-  console.error('Missing KALYO_SUPABASE_URL or KALYO_SUPABASE_SERVICE_KEY');
+  console.error(
+    'Missing KALYO_SUPABASE_URL or KALYO_SUPABASE_SECRET_KEY (fallback: KALYO_SUPABASE_SERVICE_KEY)',
+  );
   process.exit(1);
 }
 

@@ -875,7 +875,10 @@ async function onTrialSuccessSideEffects(
 
 function isKalyoBot(botId: string): boolean {
   const kalyoBotId = process.env.KALYO_BOT_ID;
-  const hasSupabase = Boolean(process.env.KALYO_SUPABASE_URL && process.env.KALYO_SUPABASE_SERVICE_KEY);
+  const hasSupabase = Boolean(
+    process.env.KALYO_SUPABASE_URL?.trim() &&
+      (process.env.KALYO_SUPABASE_SECRET_KEY?.trim() || process.env.KALYO_SUPABASE_SERVICE_KEY?.trim()),
+  );
   let result: boolean;
   if (kalyoBotId) {
     result = botId === kalyoBotId;
