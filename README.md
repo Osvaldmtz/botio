@@ -158,7 +158,8 @@ One specific bot (identified by `KALYO_BOT_ID`) has an extra tool exposed to Cla
 **Env vars (required to enable the tools):**
 
 - `KALYO_SUPABASE_URL` — e.g. `https://<project-ref>.supabase.co`
-- `KALYO_SUPABASE_SERVICE_KEY` — Kalyo project service role key
+- `KALYO_SUPABASE_SECRET_KEY` — Kalyo `sb_secret_…` (preferred)
+- `KALYO_SUPABASE_SERVICE_KEY` — legacy JWT `service_role` fallback
 - `KALYO_BOT_ID` — the Botio bot UUID that should expose the tools
 - `KALYO_SALES_PHONE` — WhatsApp destination for the `notify_sales_team` tool (e.g. `+528114112000` or `whatsapp:+528114112000`)
 
