@@ -30,8 +30,9 @@ import type {
   LandingCtasPageData,
 } from '@/lib/kpi/utils';
 import { aggregateTwilio } from '@/lib/kpi/utils';
-import { fetchStripeActiveSubscriberCount, getMRRCached } from '@/lib/stripe-mrr';
+import { getMRRCached } from '@/lib/stripe-mrr';
 import { getManualOnlySubscriberStats } from '@/lib/manual-payments';
+import { getKalyoListPriceMrrCached } from '@/lib/kalyo-mrr';
 import { fetchOperationalMetrics, emptyOperationalMetrics } from '@/lib/kpi/operational-metrics';
 import {
   emptyKpiSeoDetail,
@@ -104,9 +105,9 @@ export async function fetchExecutiveSummary(): Promise<ExecutiveSummaryData> {
     igInsights,
     metaToday,
     landing,
-    stripeSubs,
     stripeMrr,
     manualStats,
+    listPrice,
   ] = await Promise.all([
     getLatestKalyoMetrics(),
     getKalyoMetricsHistory(30),
@@ -114,18 +115,18 @@ export async function fetchExecutiveSummary(): Promise<ExecutiveSummaryData> {
     safeFetch('instagram_reach', () => fetchInstagramInsights(undefined, 'last_30d')),
     safeFetch('meta_spend_today', () => fetchMetaAds('today')),
     safeFetch('ga4_landing', () => getLandingMetrics(30)),
-    fetchStripeActiveSubscriberCount(),
     getMRRCached(),
     safeFetch('manual_mrr', () => getManualOnlySubscriberStats(botio)),
+    getKalyoListPriceMrrCached(),
   ]);
 
   const errors: Record<string, string> = {};
   if (igInsights.error) errors.instagram = igInsights.error;
   if (metaToday.error) errors.meta = metaToday.error;
   if (landing.error) errors.ga4 = landing.error;
-  if (stripeSubs.error) errors.stripe = stripeSubs.error;
-  if (stripeMrr.error) {
-    errors.stripe = errors.stripe ? `${errors.stripe}; ${stripeMrr.error}` : stripeMrr.error;
+  if (stripeMrr.error) errors.stripe = stripeMrr.error;
+  if (listPrice.error) {
+    errors.stripe = errors.stripe ? `${errors.stripe}; ${listPrice.error}` : listPrice.error;
   }
   if (manualStats.error) errors.manual_payments = manualStats.error;
 
@@ -139,32 +140,55 @@ export async function fetchExecutiveSummary(): Promise<ExecutiveSummaryData> {
 
   const sofiaSales = await fetchSofiaSalesMetrics(kalyoLatest, kalyoHistory);
 
-  const stripeMrrUsd = stripeMrr.available ? stripeMrr.current_mrr_usd : null;
-  const manualMrrUsd = manualStats.data?.manual_mrr_usd ?? null;
-  const totalMrr =
-    stripeMrrUsd != null || manualMrrUsd != null
-      ? Math.round(((stripeMrrUsd ?? 0) + (manualMrrUsd ?? 0)) * 100) / 100
-      : null;
+  const stripeMrrUsd = listPrice.available ? listPrice.stripe_mrr_usd : null;
+  const manualMrrUsd = listPrice.available
+    ? listPrice.manual_mrr_usd
+    : (manualStats.data?.manual_mrr_usd ?? null);
+  const totalMrr = listPrice.available ? listPrice.mrr_usd : null;
 
-  const manualActiveOnly = manualStats.data?.active_count ?? null;
-  const totalActiveSubscribers =
-    stripeSubs.count != null || manualActiveOnly != null
-      ? (stripeSubs.count ?? 0) + (manualActiveOnly ?? 0)
-      : null;
+  const manualActiveOnly = listPrice.available
+    ? listPrice.manual_active_only
+    : (manualStats.data?.active_count ?? null);
+  const totalActiveSubscribers = listPrice.available ? listPrice.active_subscriptions : null;
   const totalNewSubsThisMonth = stripeMrr.available
     ? stripeMrr.new_subs_this_month + (manualStats.data?.new_this_month ?? 0)
     : (manualStats.data?.new_this_month ?? null);
 
+  const today = new Date().toISOString().slice(0, 10);
+  const kalyoAligned =
+    kalyoLatest && totalMrr != null
+      ? {
+          ...kalyoLatest,
+          mrr: totalMrr,
+          active_subscribers: totalActiveSubscribers ?? kalyoLatest.active_subscribers,
+          plan_pro: listPrice.available ? listPrice.plan_pro : kalyoLatest.plan_pro,
+          plan_max: listPrice.available ? listPrice.plan_max : kalyoLatest.plan_max,
+          trialing: listPrice.available ? listPrice.trialing : kalyoLatest.trialing,
+        }
+      : kalyoLatest;
+  const kalyoHistoryAligned = kalyoHistory.map((row) =>
+    row.date === today && totalMrr != null
+      ? {
+          ...row,
+          mrr: totalMrr,
+          active_subscribers: totalActiveSubscribers ?? row.active_subscribers,
+          plan_pro: listPrice.available ? listPrice.plan_pro : row.plan_pro,
+          plan_max: listPrice.available ? listPrice.plan_max : row.plan_max,
+          trialing: listPrice.available ? listPrice.trialing : row.trialing,
+        }
+      : row,
+  );
+
   return {
-    kalyo: kalyoLatest,
-    kalyoHistory,
+    kalyo: kalyoAligned,
+    kalyoHistory: kalyoHistoryAligned,
     twilio,
     igReach7d: igInsights.data ? igReach7d : null,
     igReachDaily: igInsights.data ?? [],
     metaSpendToday: metaToday.data ? metaSpendToday : null,
     landingSessions30d: landing.data ? landingSessions30d : null,
     landingDaily,
-    stripeActiveSubscribers: stripeSubs.count,
+    stripeActiveSubscribers: listPrice.available ? listPrice.stripe_active : null,
     stripeMrr: stripeMrrUsd,
     manualMrr: manualMrrUsd,
     totalMrr,

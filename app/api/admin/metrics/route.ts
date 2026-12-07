@@ -4,6 +4,7 @@ import { isAdmin } from '@/lib/admin-auth';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { getMRRCached } from '@/lib/stripe-mrr';
 import { getManualOnlySubscriberStats } from '@/lib/manual-payments';
+import { getKalyoListPriceMrrCached } from '@/lib/kalyo-mrr';
 import { fetchMetricsBundle } from '@/lib/metrics-queries';
 import { generateInsights } from '@/lib/dashboard-insights';
 
@@ -16,27 +17,34 @@ export async function GET() {
 
   try {
     const supabase = createAdminClient();
-    const [mrr, metrics, manual] = await Promise.all([
+    const [mrr, metrics, manual, listPrice] = await Promise.all([
       getMRRCached(),
       fetchMetricsBundle(supabase),
       getManualOnlySubscriberStats(supabase),
+      getKalyoListPriceMrrCached(),
     ]);
     const insights = generateInsights(metrics, mrr);
-    const stripeMrr = mrr.available ? mrr.current_mrr_usd : 0;
-    const totalMrrUsd = Math.round((stripeMrr + manual.manual_mrr_usd) * 100) / 100;
-    const stripeActive = mrr.available ? mrr.active_subscriptions : 0;
+    const stripeMrr = listPrice.available ? listPrice.stripe_mrr_usd : 0;
+    const totalMrrUsd = listPrice.available ? listPrice.mrr_usd : 0;
+    const stripeActive = listPrice.available ? listPrice.stripe_active : 0;
     const stripeNew = mrr.available ? mrr.new_subs_this_month : 0;
 
     return NextResponse.json({
       mrr: {
         ...mrr,
-        stripe_mrr_usd: mrr.available ? mrr.current_mrr_usd : 0,
-        manual_mrr_usd: manual.manual_mrr_usd,
+        available: listPrice.available,
+        error: listPrice.error ?? mrr.error,
+        stripe_mrr_usd: stripeMrr,
+        manual_mrr_usd: listPrice.available ? listPrice.manual_mrr_usd : manual.manual_mrr_usd,
         total_mrr_usd: totalMrrUsd,
-        current_mrr_usd: mrr.available ? totalMrrUsd : mrr.current_mrr_usd,
+        current_mrr_usd: totalMrrUsd,
         stripe_active_subscriptions: stripeActive,
-        manual_active_subscriptions: manual.active_count,
-        active_subscriptions: stripeActive + manual.active_count,
+        manual_active_subscriptions: listPrice.available
+          ? listPrice.manual_active_only
+          : manual.active_count,
+        active_subscriptions: listPrice.available
+          ? listPrice.active_subscriptions
+          : stripeActive + manual.active_count,
         stripe_new_subs_this_month: stripeNew,
         manual_new_subs_this_month: manual.new_this_month,
         new_subs_this_month: stripeNew + manual.new_this_month,

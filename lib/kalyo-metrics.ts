@@ -6,19 +6,7 @@ import { fetchMetaAds } from '@/lib/meta-api';
 import { fetchGoogleAds } from '@/lib/google-ads-api';
 import { copToUsd, getUsdFxRates, mxnToUsd } from '@/lib/fx-rates';
 import { computeLtvCacRatio, computeLtvDerived } from '@/lib/kpi/ltv-utils';
-import type { ManualPaymentPlan } from '@/lib/manual-payments-types';
-
-const PRO_PRICE_USD = 29;
-const MAX_PRICE_USD = 39;
-
-const EXCLUDED_TRIAL_STATUSES = new Set(['active', 'canceled', 'inactive']);
-
-type PsychologistRow = {
-  email: string | null;
-  plan: string;
-  subscription_status: string | null;
-  trial_ends_at: string | null;
-};
+import { fetchKalyoListPriceMrr } from '@/lib/kalyo-mrr';
 
 type ChurnedPsychologistRow = {
   subscription_status: string | null;
@@ -50,11 +38,23 @@ function isChurnedInLast30Days(row: ChurnedPsychologistRow, since: Date): boolea
   return new Date(row.updated_at).getTime() >= since.getTime();
 }
 
-function isActiveTrial(row: PsychologistRow): boolean {
-  const status = row.subscription_status ?? '';
-  if (EXCLUDED_TRIAL_STATUSES.has(status)) return false;
-  if (!row.trial_ends_at) return false;
-  return new Date(row.trial_ends_at).getTime() > Date.now();
+async function fetchChurnCandidatesPaginated(
+  kalyo: ReturnType<typeof getKalyoClient>,
+): Promise<ChurnedPsychologistRow[]> {
+  const rows: ChurnedPsychologistRow[] = [];
+  const page = 1000;
+  for (let offset = 0; ; offset += page) {
+    const { data, error } = await kalyo
+      .from('psychologists')
+      .select('subscription_status, updated_at')
+      .in('subscription_status', ['canceled', 'inactive'])
+      .range(offset, offset + page - 1);
+    if (error) throw error;
+    const batch = (data ?? []) as ChurnedPsychologistRow[];
+    rows.push(...batch);
+    if (batch.length < page) break;
+  }
+  return rows;
 }
 
 function sumMetaSpend(rows: { spend?: string }[]): number {
@@ -211,75 +211,30 @@ export async function syncKalyoMetrics(): Promise<{
 }> {
   const kalyo = getKalyoClient();
   const since30d = subDays(new Date(), 30);
+  const botio = createAdminClient();
 
-  const [
-    { data: activeRows, error },
-    { data: churnCandidates, error: churnError },
-    { count: churnedAlltime, error: churnAllError },
-  ] = await Promise.all([
-    kalyo.from('psychologists').select('email, plan, subscription_status, trial_ends_at'),
-    kalyo
-      .from('psychologists')
-      .select('subscription_status, updated_at')
-      .in('subscription_status', ['canceled', 'inactive']),
+  const [mrrSnapshot, churnCandidates, churnedAlltimeResult] = await Promise.all([
+    fetchKalyoListPriceMrr(),
+    fetchChurnCandidatesPaginated(kalyo),
     kalyo
       .from('psychologists')
       .select('*', { count: 'exact', head: true })
       .in('subscription_status', ['canceled', 'inactive']),
   ]);
 
-  if (error) throw error;
-  if (churnError) throw churnError;
-  if (churnAllError) throw churnAllError;
-
-  const botio = createAdminClient();
-  const { data: manualRows, error: manualError } = await botio
-    .from('manual_payments')
-    .select('psychologist_email, plan, amount_usd')
-    .gt('ends_at', new Date().toISOString());
-  if (manualError) throw manualError;
-
-  const rows = (activeRows ?? []) as PsychologistRow[];
-  let mrr = 0;
-  let active_subscribers = 0;
-  let trialing = 0;
-  let plan_pro = 0;
-  let plan_max = 0;
-  const countedEmails = new Set<string>();
-
-  function addPaidSubscriber(plan: string, email?: string | null) {
-    const key = email?.trim().toLowerCase() ?? '';
-    if (key && countedEmails.has(key)) return;
-    if (key) countedEmails.add(key);
-
-    active_subscribers += 1;
-    if (plan === 'starter') {
-      plan_pro += 1;
-      mrr += PRO_PRICE_USD;
-    } else if (plan === 'professional' || plan === 'clinic') {
-      plan_max += 1;
-      mrr += MAX_PRICE_USD;
-    }
+  if (!mrrSnapshot.available) {
+    throw new Error(mrrSnapshot.error ?? 'Kalyo list-price MRR unavailable');
   }
+  if (churnedAlltimeResult.error) throw churnedAlltimeResult.error;
 
-  for (const row of rows) {
-    if (isActiveTrial(row)) {
-      trialing += 1;
-      continue;
-    }
+  const mrr = mrrSnapshot.mrr_usd;
+  const active_subscribers = mrrSnapshot.active_subscriptions;
+  const trialing = mrrSnapshot.trialing;
+  const plan_pro = mrrSnapshot.plan_pro;
+  const plan_max = mrrSnapshot.plan_max;
+  const churnedAlltime = churnedAlltimeResult.count;
 
-    const status = row.subscription_status ?? '';
-    if (status !== 'active') continue;
-    addPaidSubscriber(row.plan, row.email);
-  }
-
-  for (const row of manualRows ?? []) {
-    const email = (row.psychologist_email as string | null)?.trim().toLowerCase() ?? '';
-    if (!email || countedEmails.has(email)) continue;
-    addPaidSubscriber(row.plan as ManualPaymentPlan, email);
-  }
-
-  const churned_30d = ((churnCandidates ?? []) as ChurnedPsychologistRow[]).filter((row) =>
+  const churned_30d = churnCandidates.filter((row) =>
     isChurnedInLast30Days(row, since30d),
   ).length;
 
