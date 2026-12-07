@@ -2,6 +2,7 @@ import 'server-only';
 import type Anthropic from '@anthropic-ai/sdk';
 import type { GenerateReplyOptions } from '@/lib/claude';
 import { activateTrial } from '@/lib/kalyo';
+import { getKalyoSecretKey } from '@/lib/kalyo-supabase';
 import { buildTrialActivationSuccessMessage } from '@/lib/kalyo-trial-messages';
 import { type TrialPlanChoice } from '@/lib/kalyo-trial-plans';
 import { createKalyoTrialAccount } from '@/lib/kalyo-account-creator';
@@ -876,9 +877,7 @@ async function onTrialSuccessSideEffects(
 function isKalyoBot(botId: string): boolean {
   const kalyoBotId = process.env.KALYO_BOT_ID;
   const hasSupabase = Boolean(
-    process.env.KALYO_SUPABASE_URL?.trim() &&
-      (process.env.KALYO_SUPABASE_SECRET_KEY?.trim() ||
-        process.env.KALYO_SUPABASE_SERVICE_KEY?.trim()),
+    process.env.KALYO_SUPABASE_URL?.trim() && getKalyoSecretKey(),
   );
   let result: boolean;
   if (kalyoBotId) {

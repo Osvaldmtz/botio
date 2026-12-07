@@ -5,7 +5,7 @@
  *   npx tsx scripts/trial-funnel-diagnostic.ts --days=30 --out=reports/trial-funnel.json
  *
  * Env: NEXT_PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY (Botio)
- *      KALYO_SUPABASE_URL, KALYO_SUPABASE_SERVICE_KEY (Kalyo, optional but recommended)
+ *      KALYO_SUPABASE_URL, KALYO_SUPABASE_SECRET_KEY (Kalyo, optional but recommended)
  */
 import { createClient } from '@supabase/supabase-js';
 import { mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
