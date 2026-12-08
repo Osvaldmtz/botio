@@ -8,6 +8,7 @@ import {
   formatPsychologistNotification,
   patientAckFromNumber,
   phonesEquivalent,
+  pickPsychologistNotifyTemplateSid,
   resolvePsychologistNotifyPlan,
 } from '@/lib/patient-inbound-utils';
 import { createAdminClient } from '@/lib/supabase/admin';
@@ -113,18 +114,24 @@ export async function tryHandlePatientInbound(params: {
   const patientReply = formatPatientAck(patientName);
 
   let psychologistPhone: string | null = null;
+  let psychologistGender: string | null = null;
   try {
     const kalyo = getKalyoClient();
     const { data: psychologist, error } = await kalyo
       .from('psychologists')
-      .select('phone')
+      .select('phone, gender')
       .eq('id', patient.psychologist_id)
       .maybeSingle();
 
     if (error) {
       console.error('[patient-inbound] psychologist lookup failed', error);
-    } else if (typeof psychologist?.phone === 'string' && psychologist.phone.trim()) {
-      psychologistPhone = psychologist.phone.trim();
+    } else {
+      if (typeof psychologist?.phone === 'string' && psychologist.phone.trim()) {
+        psychologistPhone = psychologist.phone.trim();
+      }
+      if (typeof psychologist?.gender === 'string' && psychologist.gender.trim()) {
+        psychologistGender = psychologist.gender.trim();
+      }
     }
   } catch (error) {
     console.error('[patient-inbound] psychologist lookup error', error);
@@ -147,12 +154,17 @@ export async function tryHandlePatientInbound(params: {
       params.messageBody,
       patientPhone,
     );
+    const templateSid = pickPsychologistNotifyTemplateSid(psychologistGender, {
+      sid: process.env.PATIENT_INBOUND_PSYCH_NOTIFY_TEMPLATE_SID,
+      fSid: process.env.PATIENT_INBOUND_PSYCH_NOTIFY_TEMPLATE_F_SID,
+      mSid: process.env.PATIENT_INBOUND_PSYCH_NOTIFY_TEMPLATE_M_SID,
+    });
     const notifyPlan = resolvePsychologistNotifyPlan({
       psychologistPhone,
       // Approved Content SID (optional). Without it we refuse freeform cold
       // outbound to psychologists — they do not open a 24h window on the
       // shared Kalyo sender, which was producing Twilio 63016 at scale.
-      templateSid: process.env.PATIENT_INBOUND_PSYCH_NOTIFY_TEMPLATE_SID,
+      templateSid,
       psychologistLastInboundAt: null,
     });
 

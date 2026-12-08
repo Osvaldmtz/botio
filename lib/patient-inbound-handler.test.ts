@@ -9,6 +9,7 @@ import {
   isWithinWhatsAppSessionWindow,
   patientAckFromNumber,
   phonesEquivalent,
+  pickPsychologistNotifyTemplateSid,
   resolvePsychologistNotifyPlan,
 } from './patient-inbound-utils';
 
@@ -159,6 +160,28 @@ describe('resolvePsychologistNotifyPlan', () => {
     assert.deepEqual(
       resolvePsychologistNotifyPlan({ psychologistPhone: null }),
       { mode: 'skip', reason: 'missing_phone' },
+    );
+  });
+});
+
+describe('pickPsychologistNotifyTemplateSid', () => {
+  const env = {
+    sid: 'HXneutral',
+    fSid: 'HXfemale',
+    mSid: 'HXmale',
+  };
+
+  it('picks gendered SIDs with neutral fallback', () => {
+    assert.equal(pickPsychologistNotifyTemplateSid('female', env), 'HXfemale');
+    assert.equal(pickPsychologistNotifyTemplateSid('male', env), 'HXmale');
+    assert.equal(pickPsychologistNotifyTemplateSid('other', env), 'HXneutral');
+    assert.equal(pickPsychologistNotifyTemplateSid(null, env), 'HXneutral');
+  });
+
+  it('falls back when gendered SID is missing', () => {
+    assert.equal(
+      pickPsychologistNotifyTemplateSid('female', { sid: 'HXneutral', mSid: 'HXmale' }),
+      'HXneutral',
     );
   });
 });

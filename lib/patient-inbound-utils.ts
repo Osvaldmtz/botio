@@ -89,6 +89,30 @@ export type PsychologistNotifyPlan =
   | { mode: 'freeform' }
   | { mode: 'skip'; reason: 'no_template_outside_session' | 'missing_phone' };
 
+export type PsychologistNotifyTemplateEnv = {
+  /** Neutral / fallback Content SID */
+  sid?: string | null;
+  fSid?: string | null;
+  mSid?: string | null;
+};
+
+/**
+ * Prefer gendered Content SIDs when present; fall back to neutral.
+ * Gender values follow Kalyo psychologists.gender (`female` / `male` / other).
+ */
+export function pickPsychologistNotifyTemplateSid(
+  gender: string | null | undefined,
+  env: PsychologistNotifyTemplateEnv,
+): string | null {
+  const g = (gender || '').trim().toLowerCase();
+  const f = env.fSid?.trim() || null;
+  const m = env.mSid?.trim() || null;
+  const neutral = env.sid?.trim() || null;
+  if (g === 'female' || g === 'f') return f || neutral;
+  if (g === 'male' || g === 'm') return m || neutral;
+  return neutral || f || m;
+}
+
 /**
  * Psychologists almost never write to the shared Kalyo sender, so freeform
  * notifies from that number hit Twilio 63016. Prefer an approved Content
