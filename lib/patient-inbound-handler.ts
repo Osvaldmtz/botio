@@ -8,6 +8,7 @@ import {
   formatPsychologistNotification,
   patientAckFromNumber,
   phonesEquivalent,
+  resolvePsychologistNotifyPlan,
 } from '@/lib/patient-inbound-utils';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { sendWhatsApp } from '@/lib/twilio';
@@ -146,17 +147,40 @@ export async function tryHandlePatientInbound(params: {
       params.messageBody,
       patientPhone,
     );
+    const notifyPlan = resolvePsychologistNotifyPlan({
+      psychologistPhone,
+      // Approved Content SID (optional). Without it we refuse freeform cold
+      // outbound to psychologists — they do not open a 24h window on the
+      // shared Kalyo sender, which was producing Twilio 63016 at scale.
+      templateSid: process.env.PATIENT_INBOUND_PSYCH_NOTIFY_TEMPLATE_SID,
+      psychologistLastInboundAt: null,
+    });
 
-    try {
-      await sendWhatsApp({
-        accountSid,
-        authToken,
-        from,
-        to: psychologistPhone,
-        body: psychologistReply,
-      });
-    } catch (error) {
-      console.error('[patient-inbound] failed to notify psychologist', error);
+    if (notifyPlan.mode === 'skip') {
+      console.warn(
+        `[patient-inbound] skip psychologist WhatsApp notify | reason=${notifyPlan.reason} | psych=${patient.psychologist_id}`,
+      );
+    } else {
+      try {
+        await sendWhatsApp({
+          accountSid,
+          authToken,
+          from,
+          to: psychologistPhone,
+          ...(notifyPlan.mode === 'template'
+            ? {
+                contentSid: notifyPlan.contentSid,
+                contentVariables: {
+                  '1': patientName,
+                  '2': params.messageBody.slice(0, 200),
+                  '3': patientPhone,
+                },
+              }
+            : { body: psychologistReply }),
+        });
+      } catch (error) {
+        console.error('[patient-inbound] failed to notify psychologist', error);
+      }
     }
   } else {
     console.warn(
