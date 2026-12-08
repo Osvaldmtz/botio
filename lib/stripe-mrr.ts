@@ -1,5 +1,6 @@
 import Stripe from 'stripe';
 import { isTeamMember } from '@/lib/team-members';
+import { monthlyUsdFromListPrice } from '@/lib/kalyo-mrr-core';
 
 export type ChurnedSubscriptionDetail = {
   subscription_id: string;
@@ -37,13 +38,10 @@ let cacheTime = 0;
 const CACHE_MS = 5 * 60 * 1000;
 
 function monthlyUsdFromPrice(price: Stripe.Price, quantity: number): number {
-  const unit = (price.unit_amount ?? 0) / 100;
-  const qty = quantity || 1;
-  const interval = price.recurring?.interval;
-  if (interval === 'year') return (unit / 12) * qty;
-  if (interval === 'week') return unit * 4.33 * qty;
-  if (interval === 'day') return unit * 30 * qty;
-  return unit * qty;
+  return monthlyUsdFromListPrice(
+    { unit_amount: price.unit_amount, interval: price.recurring?.interval ?? null },
+    quantity,
+  );
 }
 
 async function listAllActiveSubscriptions(stripe: Stripe): Promise<Stripe.Subscription[]> {

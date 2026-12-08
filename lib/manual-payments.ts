@@ -10,6 +10,8 @@ import {
   type ManualPaymentPlatform,
   type ManualPaymentRow,
 } from '@/lib/manual-payments-types';
+import { isTeamMember } from '@/lib/team-members';
+import { manualMonthlyUsd, normalizeEmail } from '@/lib/kalyo-mrr-core';
 
 export {
   MANUAL_PAYMENT_PLANS,
@@ -291,7 +293,7 @@ export async function listManualPayments(
   return (data ?? []) as ManualPaymentRow[];
 }
 
-/** Sum of amount_usd for payments still active (ends_at > now), divided by 12 → monthly. */
+/** Active manual-only MRR using duration-aware proration (SSOT: manualMonthlyUsd). */
 export async function getActiveManualMrrUsd(botio: SupabaseClient): Promise<{
   manual_mrr_usd: number;
   active_count: number;
@@ -305,28 +307,36 @@ export async function getActiveManualMrrUsd(botio: SupabaseClient): Promise<{
   };
 }
 
-async function fetchStripeLinkedEmails(): Promise<Set<string>> {
+async function fetchStripeActiveEmails(): Promise<Set<string>> {
   const kalyo = getKalyoClient();
-  const { data, error } = await kalyo
-    .from('psychologists')
-    .select('email')
-    .not('stripe_subscription_id', 'is', null);
-
-  if (error) {
-    throw new Error(`Kalyo stripe-linked email lookup failed: ${error.message}`);
-  }
-
   const emails = new Set<string>();
-  for (const row of data ?? []) {
-    const email = (row.email as string | null)?.trim().toLowerCase();
-    if (email) emails.add(email);
+  const page = 1000;
+  for (let offset = 0; ; offset += page) {
+    const { data, error } = await kalyo
+      .from('psychologists')
+      .select('email, subscription_status, is_team_member, complimentary')
+      .not('stripe_subscription_id', 'is', null)
+      .eq('subscription_status', 'active')
+      .range(offset, offset + page - 1);
+    if (error) {
+      throw new Error(`Kalyo stripe-active email lookup failed: ${error.message}`);
+    }
+    const batch = data ?? [];
+    for (const row of batch) {
+      const email = normalizeEmail(row.email as string | null);
+      if (!email) continue;
+      if (row.is_team_member === true || row.complimentary === true) continue;
+      if (isTeamMember(email)) continue;
+      emails.add(email);
+    }
+    if (batch.length < page) break;
   }
   return emails;
 }
 
 /**
- * Manual payments that are NOT already represented by a Stripe-linked Kalyo account.
- * Used to supplement Stripe active/new counts without double counting.
+ * Manual payments that are NOT already represented by an active Stripe Kalyo account.
+ * Uses duration-aware monthly proration; excludes team/complimentary.
  */
 export async function getManualOnlySubscriberStats(botio: SupabaseClient): Promise<{
   active_count: number;
@@ -339,42 +349,50 @@ export async function getManualOnlySubscriberStats(botio: SupabaseClient): Promi
   monthStart.setDate(1);
   monthStart.setHours(0, 0, 0, 0);
   const monthStartIso = monthStart.toISOString();
-  const nowIso = new Date().toISOString();
+  const now = new Date();
+  const nowIso = now.toISOString();
 
-  const [{ data: manualRows, error }, stripeLinked] = await Promise.all([
+  const [{ data: manualRows, error }, stripeActive] = await Promise.all([
     botio
       .from('manual_payments')
       .select('psychologist_email, amount_usd, starts_at, ends_at')
       .gt('ends_at', nowIso),
-    fetchStripeLinkedEmails(),
+    fetchStripeActiveEmails(),
   ]);
 
   if (error) throw new Error(error.message);
 
   const activeEmails = new Set<string>();
   let active_amount_usd = 0;
+  let manual_mrr_usd = 0;
   let new_this_month = 0;
 
   for (const row of manualRows ?? []) {
-    const email = (row.psychologist_email as string | null)?.trim().toLowerCase() ?? '';
-    if (!email || stripeLinked.has(email)) continue;
+    const email = normalizeEmail(row.psychologist_email as string | null);
+    if (!email || stripeActive.has(email)) continue;
     if (activeEmails.has(email)) continue;
+    if (isTeamMember(email)) continue;
+
+    const startsAt = String(row.starts_at ?? '');
+    const endsAt = String(row.ends_at ?? '');
+    if (!(new Date(endsAt).getTime() > now.getTime() && new Date(startsAt).getTime() <= now.getTime())) {
+      continue;
+    }
 
     activeEmails.add(email);
-    active_amount_usd += Number(row.amount_usd ?? 0);
+    const amount = Number(row.amount_usd ?? 0);
+    active_amount_usd += amount;
+    manual_mrr_usd += manualMonthlyUsd(amount, startsAt, endsAt);
 
-    const startsAt = row.starts_at as string | null;
     if (startsAt && startsAt >= monthStartIso) {
       new_this_month += 1;
     }
   }
 
-  const manual_mrr_usd = Math.round((active_amount_usd / 12) * 100) / 100;
-
   return {
     active_count: activeEmails.size,
     new_this_month,
-    manual_mrr_usd,
+    manual_mrr_usd: Math.round(manual_mrr_usd * 100) / 100,
     active_amount_usd: Math.round(active_amount_usd * 100) / 100,
     active_emails: Array.from(activeEmails),
   };

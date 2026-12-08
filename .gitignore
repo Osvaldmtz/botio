@@ -42,3 +42,6 @@ scripts/rescue-ambassador-marlon.ts
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Local operational backups (never commit)
+docs/rollback/local/
