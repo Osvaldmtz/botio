@@ -54,7 +54,14 @@ export function formatPatientAck(patientName: string): string {
   );
 }
 
-const SESSION_SENDERS = ['15559374917', '17373667277'];
+/** Legacy shared inbound sender — still receives patient traffic. */
+export const LEGACY_KALYO_SENDER_DIGITS = '15559374917';
+/** Current corporate WhatsApp sender used for most Kalyo outbound. */
+export const CORPORATE_KALYO_SENDER_DIGITS = '17373667277';
+
+const SESSION_SENDERS = [LEGACY_KALYO_SENDER_DIGITS, CORPORATE_KALYO_SENDER_DIGITS];
+
+const WHATSAPP_SESSION_MS = 24 * 60 * 60 * 1000;
 
 /**
  * The ack must leave from the number the patient just wrote to.
@@ -64,6 +71,48 @@ export function patientAckFromNumber(inboundTo: string | null | undefined): stri
   const value = digitsOnly(inboundTo ?? '');
   const match = SESSION_SENDERS.find((sender) => value.endsWith(sender));
   return match ? `whatsapp:+${match}` : null;
+}
+
+export function isWithinWhatsAppSessionWindow(
+  lastInboundAt: string | Date | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!lastInboundAt) return false;
+  const ts =
+    lastInboundAt instanceof Date ? lastInboundAt.getTime() : new Date(lastInboundAt).getTime();
+  if (!Number.isFinite(ts)) return false;
+  return nowMs - ts >= 0 && nowMs - ts < WHATSAPP_SESSION_MS;
+}
+
+export type PsychologistNotifyPlan =
+  | { mode: 'template'; contentSid: string }
+  | { mode: 'freeform' }
+  | { mode: 'skip'; reason: 'no_template_outside_session' | 'missing_phone' };
+
+/**
+ * Psychologists almost never write to the shared Kalyo sender, so freeform
+ * notifies from that number hit Twilio 63016. Prefer an approved Content
+ * template; only allow freeform when an open 24h session is proven.
+ */
+export function resolvePsychologistNotifyPlan(params: {
+  psychologistPhone: string | null | undefined;
+  /** Optional approved Content SID for cold psych notifies */
+  templateSid?: string | null;
+  /** Last inbound from the psychologist to the business From number */
+  psychologistLastInboundAt?: string | Date | null;
+  nowMs?: number;
+}): PsychologistNotifyPlan {
+  if (!params.psychologistPhone?.trim()) {
+    return { mode: 'skip', reason: 'missing_phone' };
+  }
+  const templateSid = params.templateSid?.trim();
+  if (templateSid) {
+    return { mode: 'template', contentSid: templateSid };
+  }
+  if (isWithinWhatsAppSessionWindow(params.psychologistLastInboundAt, params.nowMs)) {
+    return { mode: 'freeform' };
+  }
+  return { mode: 'skip', reason: 'no_template_outside_session' };
 }
 
 export function displayPatientName(fullName: string | null | undefined): string {

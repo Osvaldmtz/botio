@@ -6,8 +6,10 @@ import {
   buildPhoneLookupSuffixes,
   formatPatientAck,
   formatPsychologistNotification,
+  isWithinWhatsAppSessionWindow,
   patientAckFromNumber,
   phonesEquivalent,
+  resolvePsychologistNotifyPlan,
 } from './patient-inbound-utils';
 
 describe('shouldBypassPatientInbound', () => {
@@ -109,5 +111,54 @@ describe('message templates', () => {
     assert.equal(patientAckFromNumber('whatsapp:+15559374917'), 'whatsapp:+15559374917');
     assert.equal(patientAckFromNumber('whatsapp:+5215555555555'), null);
     assert.equal(patientAckFromNumber(null), null);
+  });
+});
+
+describe('resolvePsychologistNotifyPlan', () => {
+  const now = Date.parse('2026-12-08T16:00:00.000Z');
+
+  it('skips freeform when there is no open psych session and no template', () => {
+    assert.deepEqual(
+      resolvePsychologistNotifyPlan({
+        psychologistPhone: '+525511111111',
+        psychologistLastInboundAt: null,
+        nowMs: now,
+      }),
+      { mode: 'skip', reason: 'no_template_outside_session' },
+    );
+  });
+
+  it('uses template when Content SID is configured', () => {
+    assert.deepEqual(
+      resolvePsychologistNotifyPlan({
+        psychologistPhone: '+525511111111',
+        templateSid: 'HXaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        psychologistLastInboundAt: null,
+        nowMs: now,
+      }),
+      { mode: 'template', contentSid: 'HXaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+    );
+  });
+
+  it('allows freeform only inside a proven 24h psych session', () => {
+    assert.deepEqual(
+      resolvePsychologistNotifyPlan({
+        psychologistPhone: '+525511111111',
+        psychologistLastInboundAt: '2026-12-08T15:00:00.000Z',
+        nowMs: now,
+      }),
+      { mode: 'freeform' },
+    );
+    assert.equal(
+      isWithinWhatsAppSessionWindow('2026-12-07T15:00:00.000Z', now),
+      false,
+    );
+  });
+
+  it('skips when psychologist phone is missing', () => {
+    assert.deepEqual(
+      resolvePsychologistNotifyPlan({ psychologistPhone: null }),
+      { mode: 'skip', reason: 'missing_phone' },
+    );
   });
 });
