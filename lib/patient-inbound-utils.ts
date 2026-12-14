@@ -48,6 +48,26 @@ export function formatPsychologistNotification(
 }
 
 /**
+ * Titles often stored at the start of psychologists.full_name.
+ * Strip so patient copy is «Osvaldo Martínez», not «Psic. Osvaldo Martínez».
+ */
+const PSYCHOLOGIST_TITLE_PREFIX =
+  /^(?:psicól\.?|psic\.?|ps\.?|licda\.?|lic\.?|dra\.?|dr\.?|mtro\.?|mtra\.?|mg\.?)\s+/iu;
+
+export function stripPsychologistTitlePrefix(
+  fullName: string | null | undefined,
+): string {
+  let name = (fullName ?? '').trim();
+  if (!name) return '';
+  for (let i = 0; i < 3; i++) {
+    const next = name.replace(PSYCHOLOGIST_TITLE_PREFIX, '').trim();
+    if (next === name) break;
+    name = next;
+  }
+  return name;
+}
+
+/**
  * Possessive role for patient ack / assessment-style copy.
  * With name: «tu psicóloga Eva» / «tu psicólogo …» / «tu terapeuta …».
  * Without name: «tu psicóloga» / «tu psicólogo» / «tu terapeuta».
@@ -57,11 +77,25 @@ export function formatPsychologistPossessiveWithName(
   fullName?: string | null,
 ): string {
   const g = (gender || '').trim().toLowerCase();
-  const name = fullName?.trim() || '';
+  const name = stripPsychologistTitlePrefix(fullName);
   let role = 'tu terapeuta';
   if (g === 'female' || g === 'f') role = 'tu psicóloga';
   else if (g === 'male' || g === 'm') role = 'tu psicólogo';
   return name ? `${role} ${name}` : role;
+}
+
+/**
+ * Prefer the corporate patient sender for product traffic (psych notify),
+ * without changing bots.twilio_whatsapp_number (Sofía / sales).
+ */
+export function resolvePatientProductWhatsAppFrom(
+  botFrom: string | null | undefined,
+  envFrom: string | null | undefined = process.env.KALYO_PATIENT_WHATSAPP_FROM,
+): string | null {
+  const preferred = envFrom?.trim() || '';
+  if (preferred) return preferred;
+  const fallback = botFrom?.trim() || '';
+  return fallback || null;
 }
 
 export function formatPatientAck(
