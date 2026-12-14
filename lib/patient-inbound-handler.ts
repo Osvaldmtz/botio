@@ -111,15 +111,15 @@ export async function tryHandlePatientInbound(params: {
 
   const patientName = displayPatientName(patient.full_name);
   const patientPhone = normalizePhone(params.senderPhone) ?? params.senderPhone;
-  const patientReply = formatPatientAck(patientName);
 
   let psychologistPhone: string | null = null;
   let psychologistGender: string | null = null;
+  let psychologistFullName: string | null = null;
   try {
     const kalyo = getKalyoClient();
     const { data: psychologist, error } = await kalyo
       .from('psychologists')
-      .select('phone, gender')
+      .select('phone, gender, full_name')
       .eq('id', patient.psychologist_id)
       .maybeSingle();
 
@@ -132,10 +132,18 @@ export async function tryHandlePatientInbound(params: {
       if (typeof psychologist?.gender === 'string' && psychologist.gender.trim()) {
         psychologistGender = psychologist.gender.trim();
       }
+      if (typeof psychologist?.full_name === 'string' && psychologist.full_name.trim()) {
+        psychologistFullName = psychologist.full_name.trim();
+      }
     }
   } catch (error) {
     console.error('[patient-inbound] psychologist lookup error', error);
   }
+
+  const patientReply = formatPatientAck(patientName, {
+    gender: psychologistGender,
+    psychologistName: psychologistFullName,
+  });
 
   const {
     twilio_account_sid: accountSid,
