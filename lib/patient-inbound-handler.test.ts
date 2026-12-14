@@ -10,10 +10,13 @@ import {
   patientAckFromNumber,
   phonesEquivalent,
   pickPsychologistNotifyTemplateSid,
+  formatPatientAckNeutral,
   resolvePatientProductWhatsAppFrom,
   resolvePsychologistNotifyPlan,
+  resolveSharedPhoneInboundPlan,
   stripPsychologistTitlePrefix,
 } from './patient-inbound-utils';
+import { isDemoWhatsAppBlocklistedPhone } from './demo-outbound-guard';
 
 describe('shouldBypassPatientInbound', () => {
   it('bypasses known team operator phones even for casual messages', () => {
@@ -148,6 +151,69 @@ describe('message templates', () => {
       'whatsapp:+15559374917',
     );
     assert.equal(resolvePatientProductWhatsAppFrom(null, '  '), null);
+  });
+
+  it('blocks demo placeholder phones', () => {
+    assert.equal(isDemoWhatsAppBlocklistedPhone('+52 55 1234 5678'), true);
+    assert.equal(isDemoWhatsAppBlocklistedPhone('+528112345678'), true);
+    assert.equal(isDemoWhatsAppBlocklistedPhone('+528141112000'), false);
+  });
+});
+
+describe('resolveSharedPhoneInboundPlan', () => {
+  const a = {
+    id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+    full_name: 'Hijo A',
+    phone: '+525511111111',
+    psychologist_id: 'psych-1',
+  };
+  const b = {
+    id: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+    full_name: 'Hijo B',
+    phone: '+525511111111',
+    psychologist_id: 'psych-1',
+  };
+  const c = {
+    id: 'cccccccc-cccc-cccc-cccc-cccccccccccc',
+    full_name: 'Otro',
+    phone: '+525511111111',
+    psychologist_id: 'psych-2',
+  };
+
+  it('single patient → single notify', () => {
+    const plan = resolveSharedPhoneInboundPlan([a], null);
+    assert.equal(plan?.mode, 'single');
+    assert.equal(plan?.ackNeutral, false);
+    assert.equal(plan?.notifyGroups.length, 1);
+  });
+
+  it('siblings same psych with recent outbound → that patient', () => {
+    const plan = resolveSharedPhoneInboundPlan([a, b], {
+      patient_id: b.id,
+      psychologist_id: 'psych-1',
+    });
+    assert.equal(plan?.mode, 'resolved');
+    assert.equal(plan?.patient.id, b.id);
+    assert.equal(plan?.ackNeutral, false);
+  });
+
+  it('two psychs with recent outbound from one → only that psych', () => {
+    const plan = resolveSharedPhoneInboundPlan([a, c], {
+      patient_id: c.id,
+      psychologist_id: 'psych-2',
+    });
+    assert.equal(plan?.mode, 'resolved');
+    assert.equal(plan?.notifyGroups.length, 1);
+    assert.equal(plan?.notifyGroups[0].psychologistId, 'psych-2');
+    assert.equal(plan?.ackNeutral, false);
+  });
+
+  it('two psychs without outbound → fan-out + neutral ack', () => {
+    const plan = resolveSharedPhoneInboundPlan([a, c], null);
+    assert.equal(plan?.mode, 'fanout');
+    assert.equal(plan?.ackNeutral, true);
+    assert.equal(plan?.notifyGroups.length, 2);
+    assert.match(formatPatientAckNeutral(), /psicólogo\/a/);
   });
 
   it('formats patient acknowledgment without name using gendered role', () => {

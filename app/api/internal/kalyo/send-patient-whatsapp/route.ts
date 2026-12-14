@@ -1,6 +1,7 @@
 import 'server-only';
 import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
+import { isDemoWhatsAppBlocklistedPhone, DEMO_PATIENT_OUTBOUND_NOTICE_ES } from '@/lib/demo-outbound-guard';
 import { isValidPhone, normalizePhoneForDB } from '@/lib/phone-validation';
 import { sendWhatsAppMessage } from '@/lib/twilio';
 
@@ -84,6 +85,15 @@ export async function POST(request: Request) {
       { ok: false, error: 'phone must be valid E.164 format' },
       { status: 400 },
     );
+  }
+
+  if (isDemoWhatsAppBlocklistedPhone(phoneRaw) || record.is_demo === true) {
+    return NextResponse.json({
+      ok: true,
+      skipped: true,
+      code: 'demo_patient',
+      error: DEMO_PATIENT_OUTBOUND_NOTICE_ES,
+    });
   }
 
   const creds = await loadKalyoTwilioCreds();
