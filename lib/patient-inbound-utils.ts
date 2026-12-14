@@ -47,10 +47,34 @@ export function formatPsychologistNotification(
   );
 }
 
-export function formatPatientAck(patientName: string): string {
+/**
+ * Possessive role for patient ack / assessment-style copy.
+ * With name: «tu psicóloga Eva» / «tu psicólogo …» / «tu terapeuta …».
+ * Without name: «tu psicóloga» / «tu psicólogo» / «tu terapeuta».
+ */
+export function formatPsychologistPossessiveWithName(
+  gender: string | null | undefined,
+  fullName?: string | null,
+): string {
+  const g = (gender || '').trim().toLowerCase();
+  const name = fullName?.trim() || '';
+  let role = 'tu terapeuta';
+  if (g === 'female' || g === 'f') role = 'tu psicóloga';
+  else if (g === 'male' || g === 'm') role = 'tu psicólogo';
+  return name ? `${role} ${name}` : role;
+}
+
+export function formatPatientAck(
+  patientName: string,
+  opts?: { gender?: string | null; psychologistName?: string | null },
+): string {
+  const who = formatPsychologistPossessiveWithName(
+    opts?.gender,
+    opts?.psychologistName,
+  );
   return (
-    `Hola ${patientName}, tu mensaje fue enviado a tu psicólogo. ` +
-    `En breve te contactará directamente. 😊`
+    `Hola ${patientName}, tu mensaje fue enviado a ${who}. ` +
+    `En breve te contactará directamente.`
   );
 }
 

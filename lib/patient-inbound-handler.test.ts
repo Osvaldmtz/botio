@@ -100,10 +100,29 @@ describe('message templates', () => {
     assert.match(msg, /\+525511111111/);
   });
 
-  it('formats patient acknowledgment', () => {
+  it('formats patient acknowledgment with gender and name', () => {
+    assert.equal(
+      formatPatientAck('Gaspar', { gender: 'female', psychologistName: 'Eva Milman' }),
+      'Hola Gaspar, tu mensaje fue enviado a tu psicóloga Eva Milman. En breve te contactará directamente.',
+    );
+    assert.equal(
+      formatPatientAck('Ana', { gender: 'male', psychologistName: 'Juan Pérez' }),
+      'Hola Ana, tu mensaje fue enviado a tu psicólogo Juan Pérez. En breve te contactará directamente.',
+    );
+    assert.equal(
+      formatPatientAck('Luis', { gender: 'other', psychologistName: 'Alex' }),
+      'Hola Luis, tu mensaje fue enviado a tu terapeuta Alex. En breve te contactará directamente.',
+    );
+  });
+
+  it('formats patient acknowledgment without name using gendered role', () => {
+    assert.equal(
+      formatPatientAck('Ana', { gender: 'female' }),
+      'Hola Ana, tu mensaje fue enviado a tu psicóloga. En breve te contactará directamente.',
+    );
     assert.equal(
       formatPatientAck('Ana'),
-      'Hola Ana, tu mensaje fue enviado a tu psicólogo. En breve te contactará directamente. 😊',
+      'Hola Ana, tu mensaje fue enviado a tu terapeuta. En breve te contactará directamente.',
     );
   });
 
