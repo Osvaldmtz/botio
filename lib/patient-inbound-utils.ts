@@ -210,9 +210,12 @@ export function resolveSharedPhoneInboundPlan(
     }
   }
 
+  const psychEntries = Array.from(byPsych.entries());
+
   // Same psychologist, multiple patients (siblings): still one notify group.
-  if (byPsych.size === 1) {
-    const [psychologistId, patients] = [...byPsych.entries()][0];
+  if (psychEntries.length === 1) {
+    const psychologistId = psychEntries[0][0];
+    const patients = psychEntries[0][1];
     if (latestOutbound?.patient_id) {
       const hit = patients.find((m) => m.id === latestOutbound.patient_id);
       if (hit) {
@@ -238,7 +241,7 @@ export function resolveSharedPhoneInboundPlan(
   return {
     mode: 'fanout',
     patient: sorted[0],
-    notifyGroups: [...byPsych.entries()].map(([psychologistId, patients]) => ({
+    notifyGroups: psychEntries.map(([psychologistId, patients]) => ({
       psychologistId,
       patients,
     })),
