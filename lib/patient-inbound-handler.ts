@@ -9,6 +9,7 @@ import {
   patientAckFromNumber,
   phonesEquivalent,
   pickPsychologistNotifyTemplateSid,
+  resolvePatientProductWhatsAppFrom,
   resolvePsychologistNotifyPlan,
 } from '@/lib/patient-inbound-utils';
 import { createAdminClient } from '@/lib/supabase/admin';
@@ -181,25 +182,30 @@ export async function tryHandlePatientInbound(params: {
         `[patient-inbound] skip psychologist WhatsApp notify | reason=${notifyPlan.reason} | psych=${patient.psychologist_id}`,
       );
     } else {
-      try {
-        await sendWhatsApp({
-          accountSid,
-          authToken,
-          from,
-          to: psychologistPhone,
-          ...(notifyPlan.mode === 'template'
-            ? {
-                contentSid: notifyPlan.contentSid,
-                contentVariables: {
-                  '1': patientName,
-                  '2': params.messageBody.slice(0, 200),
-                  '3': patientPhone,
-                },
-              }
-            : { body: psychologistReply }),
-        });
-      } catch (error) {
-        console.error('[patient-inbound] failed to notify psychologist', error);
+      const notifyFrom = resolvePatientProductWhatsAppFrom(from);
+      if (!notifyFrom) {
+        console.error('[patient-inbound] missing From for psychologist notify');
+      } else {
+        try {
+          await sendWhatsApp({
+            accountSid,
+            authToken,
+            from: notifyFrom,
+            to: psychologistPhone,
+            ...(notifyPlan.mode === 'template'
+              ? {
+                  contentSid: notifyPlan.contentSid,
+                  contentVariables: {
+                    '1': patientName,
+                    '2': params.messageBody.slice(0, 200),
+                    '3': patientPhone,
+                  },
+                }
+              : { body: psychologistReply }),
+          });
+        } catch (error) {
+          console.error('[patient-inbound] failed to notify psychologist', error);
+        }
       }
     }
   } else {

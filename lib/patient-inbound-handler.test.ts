@@ -10,7 +10,9 @@ import {
   patientAckFromNumber,
   phonesEquivalent,
   pickPsychologistNotifyTemplateSid,
+  resolvePatientProductWhatsAppFrom,
   resolvePsychologistNotifyPlan,
+  stripPsychologistTitlePrefix,
 } from './patient-inbound-utils';
 
 describe('shouldBypassPatientInbound', () => {
@@ -113,6 +115,39 @@ describe('message templates', () => {
       formatPatientAck('Luis', { gender: 'other', psychologistName: 'Alex' }),
       'Hola Luis, tu mensaje fue enviado a tu terapeuta Alex. En breve te contactará directamente.',
     );
+  });
+
+  it('strips professional titles from psychologist name in patient ack', () => {
+    assert.equal(
+      formatPatientAck('Ana', {
+        gender: 'male',
+        psychologistName: 'Psic. Osvaldo Martínez',
+      }),
+      'Hola Ana, tu mensaje fue enviado a tu psicólogo Osvaldo Martínez. En breve te contactará directamente.',
+    );
+    assert.equal(stripPsychologistTitlePrefix('Psicól. Ana López'), 'Ana López');
+    assert.equal(stripPsychologistTitlePrefix('Lic. Dr. María Ruiz'), 'María Ruiz');
+    assert.equal(stripPsychologistTitlePrefix('Dra. Laura Vega'), 'Laura Vega');
+    assert.equal(stripPsychologistTitlePrefix('Mtro. Pedro Sol'), 'Pedro Sol');
+    assert.equal(stripPsychologistTitlePrefix('Mtra. Sofía Rey'), 'Sofía Rey');
+    assert.equal(stripPsychologistTitlePrefix('Mg. Alex'), 'Alex');
+    assert.equal(stripPsychologistTitlePrefix('Ps. Eva'), 'Eva');
+    assert.equal(stripPsychologistTitlePrefix('Licda. Carla'), 'Carla');
+  });
+
+  it('prefers KALYO_PATIENT_WHATSAPP_FROM for psych notify From', () => {
+    assert.equal(
+      resolvePatientProductWhatsAppFrom(
+        'whatsapp:+15559374917',
+        'whatsapp:+17373667277',
+      ),
+      'whatsapp:+17373667277',
+    );
+    assert.equal(
+      resolvePatientProductWhatsAppFrom('whatsapp:+15559374917', null),
+      'whatsapp:+15559374917',
+    );
+    assert.equal(resolvePatientProductWhatsAppFrom(null, '  '), null);
   });
 
   it('formats patient acknowledgment without name using gendered role', () => {
