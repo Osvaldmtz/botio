@@ -52,7 +52,7 @@ export function formatPsychologistNotification(
  * Strip so patient copy is «Osvaldo Martínez», not «Psic. Osvaldo Martínez».
  */
 const PSYCHOLOGIST_TITLE_PREFIX =
-  /^(?:psicól\.?|psic\.?|ps\.?|licda\.?|lic\.?|dra\.?|dr\.?|mtro\.?|mtra\.?|mg\.?)\s+/iu;
+  /^(?:psic[oó]l\.?|psic\.?|ps\.?|licda\.?|lic\.?|dra\.?|dr\.?|mtro\.?|mtra\.?|mg\.?)\s+/i;
 
 export function stripPsychologistTitlePrefix(
   fullName: string | null | undefined,
