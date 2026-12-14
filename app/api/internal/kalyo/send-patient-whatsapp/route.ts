@@ -30,7 +30,12 @@ async function loadKalyoTwilioCreds() {
 
   const accountSid = bot.twilio_account_sid ?? process.env.TWILIO_ACCOUNT_SID;
   const authToken = bot.twilio_auth_token ?? process.env.TWILIO_AUTH_TOKEN;
-  const from = bot.twilio_whatsapp_number ?? process.env.TWILIO_WHATSAPP_FROM;
+  // Patient product traffic (assessments, check-ins) can pin to the corporate
+  // sender without changing bots.twilio_whatsapp_number (Sofía / sales stays).
+  const from =
+    process.env.KALYO_PATIENT_WHATSAPP_FROM?.trim() ||
+    bot.twilio_whatsapp_number ||
+    process.env.TWILIO_WHATSAPP_FROM;
 
   if (!accountSid || !authToken || !from) return null;
   return { accountSid, authToken, from };
