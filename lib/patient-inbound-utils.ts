@@ -112,6 +112,156 @@ export function formatPatientAck(
   );
 }
 
+/** Neutral ack when phone maps to multiple psychologists (no expediente names). */
+export function formatPatientAckNeutral(): string {
+  return (
+    'Hola, tu mensaje fue enviado a tu psicólogo/a. ' +
+    'En breve te contactará directamente.'
+  );
+}
+
+export type InboundPatientMatch = {
+  id: string;
+  full_name: string | null;
+  phone: string | null;
+  psychologist_id: string | null;
+};
+
+export type LatestOutboundHint = {
+  patient_id: string | null;
+  psychologist_id: string | null;
+} | null;
+
+export type SharedPhoneInboundPlan =
+  | {
+      mode: 'single' | 'resolved';
+      patient: InboundPatientMatch;
+      notifyGroups: Array<{ psychologistId: string; patients: InboundPatientMatch[] }>;
+      ackNeutral: false;
+    }
+  | {
+      mode: 'fanout';
+      patient: InboundPatientMatch;
+      notifyGroups: Array<{ psychologistId: string; patients: InboundPatientMatch[] }>;
+      ackNeutral: true;
+    };
+
+/**
+ * Stable sort by id so lookups are deterministic (never random matches[0]).
+ */
+export function sortPatientsStable(matches: InboundPatientMatch[]): InboundPatientMatch[] {
+  return [...matches].sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/**
+ * Disambiguate shared-phone inbound using latest outbound (7d) when present.
+ */
+export function resolveSharedPhoneInboundPlan(
+  matches: InboundPatientMatch[],
+  latestOutbound: LatestOutboundHint,
+): SharedPhoneInboundPlan | null {
+  const sorted = sortPatientsStable(
+    matches.filter((m) => Boolean(m.psychologist_id)),
+  );
+  if (sorted.length === 0) return null;
+
+  const byPsych = new Map<string, InboundPatientMatch[]>();
+  for (const m of sorted) {
+    const pid = m.psychologist_id!;
+    const list = byPsych.get(pid) ?? [];
+    list.push(m);
+    byPsych.set(pid, list);
+  }
+
+  if (sorted.length === 1) {
+    const patient = sorted[0];
+    return {
+      mode: 'single',
+      patient,
+      notifyGroups: [{ psychologistId: patient.psychologist_id!, patients: [patient] }],
+      ackNeutral: false,
+    };
+  }
+
+  if (latestOutbound?.patient_id) {
+    const hit = sorted.find((m) => m.id === latestOutbound.patient_id);
+    if (hit?.psychologist_id) {
+      return {
+        mode: 'resolved',
+        patient: hit,
+        notifyGroups: [{ psychologistId: hit.psychologist_id, patients: [hit] }],
+        ackNeutral: false,
+      };
+    }
+  }
+
+  if (latestOutbound?.psychologist_id) {
+    const group = byPsych.get(latestOutbound.psychologist_id);
+    if (group?.length) {
+      // Prefer outbound patient_id within group; else first stable in group
+      const patient =
+        group.find((m) => m.id === latestOutbound.patient_id) ?? group[0];
+      return {
+        mode: 'resolved',
+        patient,
+        notifyGroups: [{ psychologistId: latestOutbound.psychologist_id, patients: group }],
+        ackNeutral: false,
+      };
+    }
+  }
+
+  // Same psychologist, multiple patients (siblings): still one notify group.
+  if (byPsych.size === 1) {
+    const [psychologistId, patients] = [...byPsych.entries()][0];
+    if (latestOutbound?.patient_id) {
+      const hit = patients.find((m) => m.id === latestOutbound.patient_id);
+      if (hit) {
+        return {
+          mode: 'resolved',
+          patient: hit,
+          notifyGroups: [{ psychologistId, patients: [hit] }],
+          ackNeutral: false,
+        };
+      }
+    }
+    // No outbound: fan-out within one psych — one notify listing all their matches;
+    // ack stays neutral (no picking a sibling name).
+    return {
+      mode: 'fanout',
+      patient: patients[0],
+      notifyGroups: [{ psychologistId, patients }],
+      ackNeutral: true,
+    };
+  }
+
+  // Multiple psychologists, no clear outbound winner → fan-out isolated per psych.
+  return {
+    mode: 'fanout',
+    patient: sorted[0],
+    notifyGroups: [...byPsych.entries()].map(([psychologistId, patients]) => ({
+      psychologistId,
+      patients,
+    })),
+    ackNeutral: true,
+  };
+}
+
+export function formatPsychologistNotificationForPatients(
+  patients: InboundPatientMatch[],
+  messageBody: string,
+  patientPhone: string,
+): string {
+  const names = patients.map((p) => displayPatientName(p.full_name)).join(', ');
+  if (patients.length > 1) {
+    return (
+      `👤 Tus pacientes ${names} escribieron al número de Kalyo:\n\n` +
+      `'${messageBody}'\n\n` +
+      `Respóndeles directamente a: ${patientPhone}`
+    );
+  }
+  return formatPsychologistNotification(names, messageBody, patientPhone);
+}
+
 /** Legacy shared inbound sender — still receives patient traffic. */
 export const LEGACY_KALYO_SENDER_DIGITS = '15559374917';
 /** Current corporate WhatsApp sender used for most Kalyo outbound. */

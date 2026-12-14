@@ -5,12 +5,16 @@ import {
   buildPhoneLookupSuffixes,
   displayPatientName,
   formatPatientAck,
-  formatPsychologistNotification,
+  formatPatientAckNeutral,
+  formatPsychologistNotificationForPatients,
   patientAckFromNumber,
   phonesEquivalent,
   pickPsychologistNotifyTemplateSid,
   resolvePatientProductWhatsAppFrom,
   resolvePsychologistNotifyPlan,
+  resolveSharedPhoneInboundPlan,
+  sortPatientsStable,
+  type InboundPatientMatch,
 } from '@/lib/patient-inbound-utils';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { sendWhatsApp } from '@/lib/twilio';
@@ -22,23 +26,18 @@ type BotCredentials = {
   twilio_whatsapp_number: string | null;
 };
 
-type PatientRow = {
-  id: string;
-  full_name: string | null;
-  phone: string | null;
-  psychologist_id: string | null;
-};
-
-export async function findPatientByPhone(senderPhone: string): Promise<PatientRow | null> {
+export async function findPatientsByPhone(
+  senderPhone: string,
+): Promise<InboundPatientMatch[]> {
   const suffixes = buildPhoneLookupSuffixes(senderPhone);
-  if (suffixes.length === 0) return null;
+  if (suffixes.length === 0) return [];
 
   let kalyo;
   try {
     kalyo = getKalyoClient();
   } catch (error) {
     console.warn('[patient-inbound] Kalyo client unavailable', error);
-    return null;
+    return [];
   }
 
   const orFilter = suffixes.map((suffix) => `phone.ilike.%${suffix}`).join(',');
@@ -48,31 +47,64 @@ export async function findPatientByPhone(senderPhone: string): Promise<PatientRo
     .not('phone', 'is', null)
     .is('deleted_at', null)
     .or(orFilter)
+    .order('id', { ascending: true })
     .limit(50);
 
   if (error) {
     console.error('[patient-inbound] patient lookup failed', error);
-    return null;
+    return [];
   }
 
   const matches = (data ?? []).filter(
-    (row): row is PatientRow =>
+    (row): row is InboundPatientMatch =>
       typeof row.phone === 'string' && phonesEquivalent(senderPhone, row.phone),
   );
 
-  if (matches.length === 0) return null;
-  if (matches.length > 1) {
-    console.warn(
-      `[patient-inbound] multiple patients matched phone suffixes | count=${matches.length}`,
-    );
-  }
+  return sortPatientsStable(matches);
+}
 
-  return matches[0];
+/** @deprecated Prefer findPatientsByPhone + resolveSharedPhoneInboundPlan */
+export async function findPatientByPhone(
+  senderPhone: string,
+): Promise<InboundPatientMatch | null> {
+  const matches = await findPatientsByPhone(senderPhone);
+  return matches[0] ?? null;
+}
+
+async function findLatestOutboundForPhone(senderPhone: string): Promise<{
+  patient_id: string | null;
+  psychologist_id: string | null;
+} | null> {
+  const digits = senderPhone.replace(/\D/g, '');
+  if (digits.length < 10) return null;
+  const phoneNormalized = digits.slice(-10);
+  const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+
+  try {
+    const kalyo = getKalyoClient();
+    const { data, error } = await kalyo
+      .from('whatsapp_outbound_log')
+      .select('patient_id, psychologist_id')
+      .eq('phone_normalized', phoneNormalized)
+      .gte('created_at', since)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) {
+      // Table may not exist yet before migration — treat as no outbound.
+      console.warn('[patient-inbound] outbound log lookup failed', error.message);
+      return null;
+    }
+    return data ?? null;
+  } catch (error) {
+    console.warn('[patient-inbound] outbound log unavailable', error);
+    return null;
+  }
 }
 
 async function logPatientInboundEvent(params: {
   botId?: string;
-  patient: PatientRow;
+  patient: InboundPatientMatch;
   senderPhone: string;
   messageBody: string;
   psychologistNotified: boolean;
@@ -100,6 +132,42 @@ async function logPatientInboundEvent(params: {
   }
 }
 
+async function loadPsychologistProfile(psychologistId: string): Promise<{
+  phone: string | null;
+  gender: string | null;
+  full_name: string | null;
+}> {
+  try {
+    const kalyo = getKalyoClient();
+    const { data: psychologist, error } = await kalyo
+      .from('psychologists')
+      .select('phone, gender, full_name')
+      .eq('id', psychologistId)
+      .maybeSingle();
+    if (error) {
+      console.error('[patient-inbound] psychologist lookup failed', error);
+      return { phone: null, gender: null, full_name: null };
+    }
+    return {
+      phone:
+        typeof psychologist?.phone === 'string' && psychologist.phone.trim()
+          ? psychologist.phone.trim()
+          : null,
+      gender:
+        typeof psychologist?.gender === 'string' && psychologist.gender.trim()
+          ? psychologist.gender.trim()
+          : null,
+      full_name:
+        typeof psychologist?.full_name === 'string' && psychologist.full_name.trim()
+          ? psychologist.full_name.trim()
+          : null,
+    };
+  } catch (error) {
+    console.error('[patient-inbound] psychologist lookup error', error);
+    return { phone: null, gender: null, full_name: null };
+  }
+}
+
 export async function tryHandlePatientInbound(params: {
   senderPhone: string;
   messageBody: string;
@@ -107,45 +175,14 @@ export async function tryHandlePatientInbound(params: {
   /** Twilio `To` — the business number that received this inbound. */
   inboundTo?: string | null;
 }): Promise<boolean> {
-  const patient = await findPatientByPhone(params.senderPhone);
-  if (!patient?.psychologist_id) return false;
+  const matches = await findPatientsByPhone(params.senderPhone);
+  if (matches.length === 0) return false;
 
-  const patientName = displayPatientName(patient.full_name);
+  const latestOutbound = await findLatestOutboundForPhone(params.senderPhone);
+  const plan = resolveSharedPhoneInboundPlan(matches, latestOutbound);
+  if (!plan) return false;
+
   const patientPhone = normalizePhone(params.senderPhone) ?? params.senderPhone;
-
-  let psychologistPhone: string | null = null;
-  let psychologistGender: string | null = null;
-  let psychologistFullName: string | null = null;
-  try {
-    const kalyo = getKalyoClient();
-    const { data: psychologist, error } = await kalyo
-      .from('psychologists')
-      .select('phone, gender, full_name')
-      .eq('id', patient.psychologist_id)
-      .maybeSingle();
-
-    if (error) {
-      console.error('[patient-inbound] psychologist lookup failed', error);
-    } else {
-      if (typeof psychologist?.phone === 'string' && psychologist.phone.trim()) {
-        psychologistPhone = psychologist.phone.trim();
-      }
-      if (typeof psychologist?.gender === 'string' && psychologist.gender.trim()) {
-        psychologistGender = psychologist.gender.trim();
-      }
-      if (typeof psychologist?.full_name === 'string' && psychologist.full_name.trim()) {
-        psychologistFullName = psychologist.full_name.trim();
-      }
-    }
-  } catch (error) {
-    console.error('[patient-inbound] psychologist lookup error', error);
-  }
-
-  const patientReply = formatPatientAck(patientName, {
-    gender: psychologistGender,
-    psychologistName: psychologistFullName,
-  });
-
   const {
     twilio_account_sid: accountSid,
     twilio_auth_token: authToken,
@@ -157,61 +194,87 @@ export async function tryHandlePatientInbound(params: {
     return true;
   }
 
-  if (psychologistPhone) {
-    const psychologistReply = formatPsychologistNotification(
-      patientName,
+  let anyNotified = false;
+  let lastPsychPhone: string | null = null;
+
+  for (const group of plan.notifyGroups) {
+    const psych = await loadPsychologistProfile(group.psychologistId);
+    lastPsychPhone = psych.phone;
+    if (!psych.phone) {
+      console.warn(
+        `[patient-inbound] psychologist ${group.psychologistId} has no phone; skipping notify`,
+      );
+      continue;
+    }
+
+    const notifyBody = formatPsychologistNotificationForPatients(
+      group.patients,
       params.messageBody,
       patientPhone,
     );
-    const templateSid = pickPsychologistNotifyTemplateSid(psychologistGender, {
+    const primaryName = displayPatientName(group.patients[0]?.full_name);
+    const templateSid = pickPsychologistNotifyTemplateSid(psych.gender, {
       sid: process.env.PATIENT_INBOUND_PSYCH_NOTIFY_TEMPLATE_SID,
       fSid: process.env.PATIENT_INBOUND_PSYCH_NOTIFY_TEMPLATE_F_SID,
       mSid: process.env.PATIENT_INBOUND_PSYCH_NOTIFY_TEMPLATE_M_SID,
     });
     const notifyPlan = resolvePsychologistNotifyPlan({
-      psychologistPhone,
-      // Approved Content SID (optional). Without it we refuse freeform cold
-      // outbound to psychologists — they do not open a 24h window on the
-      // shared Kalyo sender, which was producing Twilio 63016 at scale.
+      psychologistPhone: psych.phone,
       templateSid,
       psychologistLastInboundAt: null,
     });
 
     if (notifyPlan.mode === 'skip') {
       console.warn(
-        `[patient-inbound] skip psychologist WhatsApp notify | reason=${notifyPlan.reason} | psych=${patient.psychologist_id}`,
+        `[patient-inbound] skip psychologist WhatsApp notify | reason=${notifyPlan.reason} | psych=${group.psychologistId}`,
       );
-    } else {
-      const notifyFrom = resolvePatientProductWhatsAppFrom(from);
-      if (!notifyFrom) {
-        console.error('[patient-inbound] missing From for psychologist notify');
-      } else {
-        try {
-          await sendWhatsApp({
-            accountSid,
-            authToken,
-            from: notifyFrom,
-            to: psychologistPhone,
-            ...(notifyPlan.mode === 'template'
-              ? {
-                  contentSid: notifyPlan.contentSid,
-                  contentVariables: {
-                    '1': patientName,
-                    '2': params.messageBody.slice(0, 200),
-                    '3': patientPhone,
-                  },
-                }
-              : { body: psychologistReply }),
-          });
-        } catch (error) {
-          console.error('[patient-inbound] failed to notify psychologist', error);
-        }
-      }
+      continue;
     }
+
+    const notifyFrom = resolvePatientProductWhatsAppFrom(from);
+    if (!notifyFrom) {
+      console.error('[patient-inbound] missing From for psychologist notify');
+      continue;
+    }
+
+    try {
+      await sendWhatsApp({
+        accountSid,
+        authToken,
+        from: notifyFrom,
+        to: psych.phone,
+        ...(notifyPlan.mode === 'template'
+          ? {
+              contentSid: notifyPlan.contentSid,
+              contentVariables: {
+                '1':
+                  group.patients.length > 1
+                    ? group.patients.map((p) => displayPatientName(p.full_name)).join(', ')
+                    : primaryName,
+                '2': params.messageBody.slice(0, 200),
+                '3': patientPhone,
+              },
+            }
+          : { body: notifyBody }),
+      });
+      anyNotified = true;
+    } catch (error) {
+      console.error('[patient-inbound] failed to notify psychologist', error);
+    }
+  }
+
+  // Patient ack
+  let patientReply: string;
+  if (plan.ackNeutral) {
+    patientReply = formatPatientAckNeutral();
   } else {
-    console.warn(
-      `[patient-inbound] psychologist ${patient.psychologist_id} has no phone; skipping notify`,
-    );
+    const psych = plan.patient.psychologist_id
+      ? await loadPsychologistProfile(plan.patient.psychologist_id)
+      : { phone: null, gender: null, full_name: null };
+    patientReply = formatPatientAck(displayPatientName(plan.patient.full_name), {
+      gender: psych.gender,
+      psychologistName: psych.full_name,
+    });
   }
 
   try {
@@ -235,16 +298,16 @@ export async function tryHandlePatientInbound(params: {
   }
 
   console.log(
-    `[patient-inbound] handled | patient=${patient.id} | psych=${patient.psychologist_id} | notified=${Boolean(psychologistPhone)}`,
+    `[patient-inbound] handled | mode=${plan.mode} | patient=${plan.patient.id} | groups=${plan.notifyGroups.length} | notified=${anyNotified}`,
   );
 
   void logPatientInboundEvent({
     botId: params.bot.id,
-    patient,
+    patient: plan.patient,
     senderPhone: params.senderPhone,
     messageBody: params.messageBody,
-    psychologistNotified: Boolean(psychologistPhone),
-    psychologistPhone,
+    psychologistNotified: anyNotified,
+    psychologistPhone: lastPsychPhone,
   });
 
   return true;
