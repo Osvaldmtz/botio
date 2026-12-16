@@ -10,6 +10,7 @@ import {
   type ManualPaymentPlatform,
   type ManualPaymentRow,
 } from '@/lib/manual-payments-types';
+import { manualPaymentMrrUsd } from '@/lib/manual-payment-mrr';
 
 export {
   MANUAL_PAYMENT_PLANS,
@@ -18,12 +19,15 @@ export {
   type ManualPaymentPlatform,
   type ManualPaymentRow,
 } from '@/lib/manual-payments-types';
+export { manualPaymentMrrUsd } from '@/lib/manual-payment-mrr';
 
 export type CreateManualPaymentInput = {
   psychologist_email: string;
   psychologist_name?: string | null;
   amount_mxn: number;
   amount_usd?: number | null;
+  /** Defaults to 12 (annual). Promo 3x2 uses 3. */
+  months_covered?: number | null;
   platform: ManualPaymentPlatform;
   plan: ManualPaymentPlan;
   starts_at: string;
@@ -148,11 +152,21 @@ export function parseCreateManualPaymentBody(body: unknown): CreateManualPayment
   const created_by =
     typeof raw.created_by === 'string' ? raw.created_by.trim() || null : null;
 
+  let months_covered: number | null = null;
+  if (raw.months_covered != null && raw.months_covered !== '') {
+    months_covered = Number(raw.months_covered);
+    if (!Number.isFinite(months_covered) || months_covered < 1 || months_covered > 120) {
+      throw new ManualPaymentValidationError('months_covered must be an integer 1–120');
+    }
+    months_covered = Math.round(months_covered);
+  }
+
   return {
     psychologist_email: email,
     psychologist_name,
     amount_mxn,
     amount_usd,
+    months_covered,
     platform,
     plan,
     starts_at,
@@ -215,6 +229,11 @@ export async function createManualPayment(
   const canonical = pickCanonicalPsych(accounts);
   const name = input.psychologist_name?.trim() || canonical.full_name;
 
+  const months_covered =
+    input.months_covered != null && Number.isFinite(input.months_covered) && input.months_covered >= 1
+      ? Math.round(input.months_covered)
+      : 12;
+
   const { data: inserted, error: insertError } = await botio
     .from('manual_payments')
     .insert({
@@ -222,6 +241,7 @@ export async function createManualPayment(
       psychologist_name: name,
       amount_mxn: input.amount_mxn,
       amount_usd,
+      months_covered,
       platform: input.platform,
       plan: input.plan,
       starts_at: input.starts_at,
@@ -291,7 +311,7 @@ export async function listManualPayments(
   return (data ?? []) as ManualPaymentRow[];
 }
 
-/** Sum of amount_usd for payments still active (ends_at > now), divided by 12 → monthly. */
+/** Active manuals MRR: sum of amount_usd / months_covered (default 12). */
 export async function getActiveManualMrrUsd(botio: SupabaseClient): Promise<{
   manual_mrr_usd: number;
   active_count: number;
@@ -344,7 +364,7 @@ export async function getManualOnlySubscriberStats(botio: SupabaseClient): Promi
   const [{ data: manualRows, error }, stripeLinked] = await Promise.all([
     botio
       .from('manual_payments')
-      .select('psychologist_email, amount_usd, starts_at, ends_at')
+      .select('psychologist_email, amount_usd, months_covered, starts_at, ends_at')
       .gt('ends_at', nowIso),
     fetchStripeLinkedEmails(),
   ]);
@@ -353,6 +373,7 @@ export async function getManualOnlySubscriberStats(botio: SupabaseClient): Promi
 
   const activeEmails = new Set<string>();
   let active_amount_usd = 0;
+  let manual_mrr_usd = 0;
   let new_this_month = 0;
 
   for (const row of manualRows ?? []) {
@@ -361,7 +382,12 @@ export async function getManualOnlySubscriberStats(botio: SupabaseClient): Promi
     if (activeEmails.has(email)) continue;
 
     activeEmails.add(email);
-    active_amount_usd += Number(row.amount_usd ?? 0);
+    const amountUsd = Number(row.amount_usd ?? 0);
+    active_amount_usd += amountUsd;
+    manual_mrr_usd += manualPaymentMrrUsd(
+      amountUsd,
+      row.months_covered as number | null | undefined,
+    );
 
     const startsAt = row.starts_at as string | null;
     if (startsAt && startsAt >= monthStartIso) {
@@ -369,12 +395,10 @@ export async function getManualOnlySubscriberStats(botio: SupabaseClient): Promi
     }
   }
 
-  const manual_mrr_usd = Math.round((active_amount_usd / 12) * 100) / 100;
-
   return {
     active_count: activeEmails.size,
     new_this_month,
-    manual_mrr_usd,
+    manual_mrr_usd: Math.round(manual_mrr_usd * 100) / 100,
     active_amount_usd: Math.round(active_amount_usd * 100) / 100,
     active_emails: Array.from(activeEmails),
   };
