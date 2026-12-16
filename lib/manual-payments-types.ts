@@ -10,6 +10,8 @@ export type ManualPaymentRow = {
   psychologist_name: string | null;
   amount_mxn: number;
   amount_usd: number | null;
+  /** Months the lump sum covers for MRR (default 12). Promo 3x2 = 3. */
+  months_covered: number;
   platform: ManualPaymentPlatform;
   plan: ManualPaymentPlan;
   starts_at: string;
